@@ -1,5 +1,6 @@
 import io
 import os
+import re
 from flask import Flask, request, jsonify, render_template_string
 from PIL import Image, ImageOps, ImageEnhance, ImageFilter
 import pytesseract
@@ -197,6 +198,14 @@ def ocr():
                 config="--oem 1 --psm 11",
                 timeout=20
             ).strip()
+        # 清理表格邊框被 OCR 誤認成的直線與行尾標點。
+        cleaned_lines = []
+        for raw_line in best.splitlines():
+            line = raw_line.replace("|", "").replace("｜", "").strip()
+            line = re.sub(r"^[\\s·•,，。;；:：]+|[\\s·•,，。;；:：]+$", "", line)
+            if line:
+                cleaned_lines.append(line)
+        best = "\\n".join(cleaned_lines)
         return jsonify(text=best)
     except Exception as exc:
         return jsonify(error=f"照片處理失敗：{str(exc)[:240]}"), 500
