@@ -1,6 +1,7 @@
 import io
 import os
 import re
+import difflib
 from flask import Flask, request, jsonify, render_template_string
 from PIL import Image, ImageOps, ImageEnhance, ImageFilter
 import pytesseract
@@ -139,6 +140,69 @@ def quality_score(text):
     digits = sum(1 for ch in text if ch.isdigit())
     return cjk * 5 + digits * 0.5 - latin * 1.4
 
+
+# 由使用者確認的 Excel 排班表整理出的姓名校正名單。
+# 保留表格中的「(機)／(承得)／(金新)」等註記，供 OCR 校正時比對。
+EMPLOYEE_NAMES = [
+    "林源愷", "洪士佳", "林士峯", "張益城(機)", "林品融(機)", "彭維鈞",
+    "蕭育豪(機)", "葉芸娟", "陳奇泓", "劉根豪(機)", "張財豪", "羅琮凱(機)",
+    "羅面德", "劉盈佑", "張庭逸(金新)", "蔡天賜(金新)", "吳長江(金新)",
+    "劉佳柔", "陳文林", "吳岳翰", "古國源", "張德偉(機)", "施少淇(機)",
+    "阮國維(金新)", "黃芳南(金新)",
+    "賴欽郎(機)", "劉育明", "阮永新", "黃浩軒", "姚天仁",
+    "吳岳庭(機)", "蔡敏彥", "阮進興(承得)", "蔡季恒(機)", "范盛安",
+    "盧勝全(機)", "盧勝展", "陳怡汝", "邱子豪(機)", "黃曉明(機)",
+    "施柏年(機)", "張人翰(機)", "林仕宸(機)", "林建忠(機)", "譚木春(機)",
+    "蔡承翰(機)", "林祐賢(機)", "黃興昊(機)", "彭嘉濱", "鄭銘賢",
+    "孫文津", "蔡佳宸", "曾騰炫", "彭湘毅", "張佩芳(機)",
+    "林圳翔(機)", "林柏宏(機)", "盧承慶", "陳庭宜", "謝柏峰",
+    "李慶台(機)", "翁國揚(承得)", "沈育仁(機)", "施天耀(機)",
+    "莊汶融(機)", "湯士傑", "鄒又新(機)",
+    "賴信宏(承得)", "阮長江(承得)", "周建均(承得)", "張廷安(承得)",
+    "林宜德(承得)"
+]
+
+def normalize_name_for_match(value):
+    value = re.sub(r"[\s|｜·•,，。;；:：]", "", value)
+    value = value.replace("（", "(").replace("）", ")")
+    return value
+
+def correct_employee_name(line):
+    """只在高度相似時套用員工名單；不確定的 OCR 文字原樣保留。"""
+    raw = line.strip()
+    if not raw:
+        return raw
+    normalized = normalize_name_for_match(raw)
+    if not normalized:
+        return raw
+
+    # 先做完全比對（包含括號註記）。
+    for name in EMPLOYEE_NAMES:
+        if normalized == normalize_name_for_match(name):
+            return name
+
+    # 再比對不含括號註記的姓名，讓 OCR 漏掉註記時仍能校正姓名。
+    candidates = []
+    base = re.sub(r"\([^)]*\)", "", normalized)
+    for name in EMPLOYEE_NAMES:
+        canonical = normalize_name_for_match(name)
+        canonical_base = re.sub(r"\([^)]*\)", "", canonical)
+        if not canonical_base:
+            continue
+        ratio = difflib.SequenceMatcher(None, base, canonical_base).ratio()
+        if len(base) == len(canonical_base) and ratio >= 0.66:
+            candidates.append((ratio, name))
+        elif abs(len(base) - len(canonical_base)) <= 1 and ratio >= 0.78:
+            candidates.append((ratio, name))
+
+    if candidates:
+        candidates.sort(reverse=True)
+        best_ratio, best_name = candidates[0]
+        # 短姓名容易撞名；若第一、第二名分數太接近，不自動猜。
+        if len(candidates) == 1 or best_ratio - candidates[1][0] >= 0.12:
+            return best_name
+    return raw
+
 @app.get("/")
 def home():
     return render_template_string(PAGE)
@@ -256,7 +320,7 @@ def ocr():
             line = raw_line.replace("|", "").replace("｜", "").strip()
             line = re.sub(r"^[\\s·•,，。;；:：]+|[\\s·•,，。;；:：]+$", "", line)
             if line:
-                cleaned_lines.append(line)
+                cleaned_lines.append(correct_employee_name(line))
         best = "\n".join(cleaned_lines)
         return jsonify(text=best)
     except Exception as exc:
