@@ -1,0 +1,6 @@
+services:
+  - type: web
+    name: smart-shift-ocr
+    runtime: docker
+    plan: free
+    healthCheckPath: /health
