@@ -237,7 +237,7 @@ def ocr():
             line = re.sub(r"^[\\s·•,，。;；:：]+|[\\s·•,，。;；:：]+$", "", line)
             if line:
                 cleaned_lines.append(line)
-        best = "\\n".join(cleaned_lines)
+        best = "\n".join(cleaned_lines)
         return jsonify(text=best)
     except Exception as exc:
         return jsonify(error=f"照片處理失敗：{str(exc)[:240]}"), 500
