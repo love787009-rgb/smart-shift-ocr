@@ -44,7 +44,14 @@ small,.hint{color:#64766d}
 <b>辨識結果（可手動修改）</b>
 <textarea id="result" placeholder="辨識完成後，每行顯示一筆辨識文字…"></textarea>
 <button id="copy" type="button">複製辨識結果</button>
-<small>辨識後請核對姓名及括號註記。照片只在本次請求處理，不會寫入伺服器磁碟。</small>
+<button id="addPeople" type="button">確認並加入可排班人員</button>
+<small>請先核對姓名，再加入名單。重複姓名會自動略過。</small>
+</div>
+<div class="card">
+<b>可排班人員名單</b>
+<p class="hint">這裡會累積你確認過的員工，可刪除錯誤項目。此測試版先存在目前瀏覽器，換手機或清除瀏覽資料不會自動同步。</p>
+<div id="peopleList" class="status">目前尚未加入人員。</div>
+<button id="clearPeople" type="button" style="background:#e8efeb;color:#214b3d">清空可排班人員</button>
 </div>
 <script>
 const photo=document.querySelector('#photo'),canvas=document.querySelector('#canvas'),ctx=canvas.getContext('2d');
@@ -107,6 +114,39 @@ document.querySelector('#copy').onclick=async()=>{
  try{await navigator.clipboard.writeText(result.value);status.textContent='已複製辨識結果。';}
  catch(e){result.select();document.execCommand('copy');status.textContent='已複製辨識結果。';}
 };
+
+const peopleList=document.querySelector('#peopleList');
+const PEOPLE_KEY='smart_shift_schedulable_people_v1';
+let people=[];
+try{people=JSON.parse(localStorage.getItem(PEOPLE_KEY)||'[]');if(!Array.isArray(people))people=[];}catch(e){people=[];}
+function savePeople(){localStorage.setItem(PEOPLE_KEY,JSON.stringify(people));renderPeople();}
+function renderPeople(){
+ peopleList.innerHTML='';
+ if(!people.length){peopleList.textContent='目前尚未加入人員。';return;}
+ people.forEach((name,index)=>{
+  const row=document.createElement('div');
+  row.style.cssText='display:flex;align-items:center;justify-content:space-between;gap:10px;padding:8px 0;border-bottom:1px solid #e5ece8';
+  const label=document.createElement('span');label.textContent=name;label.style.flex='1';
+  const del=document.createElement('button');del.type='button';del.textContent='移除';del.style.cssText='width:auto;margin:0;padding:7px 12px;background:#e8efeb;color:#214b3d';
+  del.onclick=()=>{people.splice(index,1);savePeople();};
+  row.append(label,del);peopleList.append(row);
+ });
+}
+document.querySelector('#addPeople').onclick=()=>{
+ const lines=result.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+ if(!lines.length){status.textContent='目前沒有辨識結果可以加入。';return;}
+ let added=0,duplicates=0;
+ for(const name of lines){
+  if(!people.some(x=>x.toLocaleLowerCase()===name.toLocaleLowerCase())){people.push(name);added++;}
+  else duplicates++;
+ }
+ savePeople();status.textContent=`已加入 ${added} 位；略過重複 ${duplicates} 位。請再檢查可排班人員名單。`;
+};
+document.querySelector('#clearPeople').onclick=()=>{
+ if(!confirm('確定清空目前瀏覽器保存的可排班人員名單？'))return;
+ people=[];savePeople();status.textContent='可排班人員名單已清空。';
+};
+renderPeople();
 </script>
 </html>
 """
