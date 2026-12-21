@@ -184,43 +184,63 @@ def ocr():
 
         cell_images = []
         if len(boundaries) >= 2:
-            # 去掉左右邊框，保留儲存格內文字。
-            left = int(width * 0.07)
-            right = int(width * 0.93)
+            # 每格獨立辨識，避免整欄文字互相串接；保留較寬的內側範圍。
+            left = int(width * 0.045)
+            right = int(width * 0.955)
             for y1, y2 in zip(boundaries, boundaries[1:]):
                 top, bottom = y1 + 3, y2 - 3
                 if bottom - top < 10:
                     continue
                 cell = gray.crop((left, top, right, bottom))
-                # 只略微裁掉格線殘留；不做過度二值化，以免破壞細筆畫。
-                cell = ImageOps.autocontrast(cell)
                 hist = cell.histogram()
                 ink = sum(hist[:205])
-                if ink < max(12, int(cell.width * cell.height * 0.012)):
+                if ink < max(12, int(cell.width * cell.height * 0.010)):
                     continue
-                target_h = 96
-                scale = min(4.0, max(1.0, target_h / max(1, cell.height)))
-                cell = cell.resize(
-                    (max(1, int(cell.width * scale)), max(target_h, int(cell.height * scale))),
-                    Image.Resampling.LANCZOS
-                )
                 cell_images.append(cell)
 
+        def recognize_cell(cell):
+            # 表格中的單格字體通常很小：放大後以單行模式辨識。
+            scale = min(5.0, max(2.5, 150 / max(1, cell.height)))
+            enlarged = cell.resize(
+                (max(1, int(cell.width * scale)), max(1, int(cell.height * scale))),
+                Image.Resampling.LANCZOS
+            )
+            variants = [
+                ImageOps.autocontrast(enlarged),
+                ImageOps.autocontrast(enlarged).point(lambda v: 0 if v < 175 else 255)
+            ]
+            candidates = []
+            for variant in variants:
+                data = pytesseract.image_to_data(
+                    variant,
+                    lang="chi_tra",
+                    config="--oem 1 --psm 7",
+                    output_type=pytesseract.Output.DICT,
+                    timeout=8
+                )
+                words = []
+                confidences = []
+                for word, conf in zip(data["text"], data["conf"]):
+                    word = word.strip()
+                    try:
+                        confidence = float(conf)
+                    except (TypeError, ValueError):
+                        confidence = -1
+                    if word and confidence >= 0:
+                        words.append(word)
+                        confidences.append(confidence)
+                text = "".join(words).strip()
+                if text:
+                    # 信心度為主，中文比例作為輕微輔助，避免偏好英文雜訊。
+                    cjk = sum(1 for ch in text if "\u3400" <= ch <= "\u9fff")
+                    latin = sum(1 for ch in text if ch.isascii() and ch.isalpha())
+                    score = (sum(confidences) / max(1, len(confidences))) + cjk * 0.25 - latin * 1.5
+                    candidates.append((score, text))
+            return max(candidates, default=(0, ""))[1]
+
         if cell_images:
-            gap = 18
-            composite_w = max(c.width for c in cell_images)
-            composite_h = sum(c.height for c in cell_images) + gap * (len(cell_images) - 1)
-            composite = Image.new("L", (composite_w, composite_h), 255)
-            yy = 0
-            for cell in cell_images:
-                composite.paste(cell, (0, yy))
-                yy += cell.height + gap
-            best = pytesseract.image_to_string(
-                composite,
-                lang="chi_tra",
-                config="--oem 1 --psm 6",
-                timeout=35
-            ).strip()
+            recognized = [recognize_cell(cell) for cell in cell_images]
+            best = "\n".join(text for text in recognized if text)
         else:
             # 偵測不到表格線時，退回整欄 OCR。
             best = pytesseract.image_to_string(
