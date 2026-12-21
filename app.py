@@ -159,45 +159,77 @@ def ocr():
 
         img = prepare_crop(image, box)
 
-        # 快速模式：整欄只呼叫一次 Tesseract，避免逐格多次啟動造成逾時。
+        # 將每個表格格子切出後縱向合併成一張圖，再只呼叫一次 OCR。
+        # 這比逐格啟動 Tesseract 快，也比整欄直接辨識更能避免跨格混讀。
         gray = ImageOps.autocontrast(img.convert("L"))
         width, height = gray.size
-        pix = gray.load()
+        px = gray.load()
 
-        # 只移除橫跨大部分欄寬的表格水平線，保留格內文字。
-        # 先找連續的深色像素列，再將這些線條淡化成白色。
-        line_candidates = []
-        min_dark = max(12, int(width * 0.78))
+        # 偵測橫向格線：要求大部分欄寬都是深色，降低文字筆畫被當成格線的機率。
+        row_scores = []
+        probe_step = max(1, width // 900)
+        probe_xs = list(range(0, width, probe_step))
         for yy in range(height):
-            dark = 0
-            for xx in range(width):
-                if pix[xx, yy] < 105:
-                    dark += 1
-            if dark >= min_dark:
-                line_candidates.append(yy)
+            dark = sum(1 for xx in probe_xs if px[xx, yy] < 115)
+            row_scores.append(dark / max(1, len(probe_xs)))
 
-        # 清除偵測到的水平格線及其相鄰一列，避免干擾中文字形。
-        for yy in line_candidates:
-            for ry in range(max(0, yy - 1), min(height, yy + 2)):
-                for xx in range(width):
-                    pix[xx, ry] = 255
+        line_rows = [yy for yy, score in enumerate(row_scores) if score >= 0.72]
+        line_groups = []
+        for yy in line_rows:
+            if not line_groups or yy > line_groups[-1][-1] + 2:
+                line_groups.append([yy])
+            else:
+                line_groups[-1].append(yy)
+        boundaries = [int(sum(g) / len(g)) for g in line_groups]
 
-        # OCR 一次讀取整欄；PSM 6 對一欄多行文字較穩定。
-        best = pytesseract.image_to_string(
-            gray,
-            lang="chi_tra",
-            config="--oem 1 --psm 6 -c preserve_interword_spaces=1",
-            timeout=35
-        ).strip()
+        cell_images = []
+        if len(boundaries) >= 2:
+            # 去掉左右邊框，保留儲存格內文字。
+            left = int(width * 0.07)
+            right = int(width * 0.93)
+            for y1, y2 in zip(boundaries, boundaries[1:]):
+                top, bottom = y1 + 3, y2 - 3
+                if bottom - top < 10:
+                    continue
+                cell = gray.crop((left, top, right, bottom))
+                # 只略微裁掉格線殘留；不做過度二值化，以免破壞細筆畫。
+                cell = ImageOps.autocontrast(cell)
+                hist = cell.histogram()
+                ink = sum(hist[:205])
+                if ink < max(12, int(cell.width * cell.height * 0.012)):
+                    continue
+                target_h = 96
+                scale = min(4.0, max(1.0, target_h / max(1, cell.height)))
+                cell = cell.resize(
+                    (max(1, int(cell.width * scale)), max(target_h, int(cell.height * scale))),
+                    Image.Resampling.LANCZOS
+                )
+                cell_images.append(cell)
 
-        # 若整欄回傳空白，再用稀疏文字模式補救一次。
-        if not best:
+        if cell_images:
+            gap = 18
+            composite_w = max(c.width for c in cell_images)
+            composite_h = sum(c.height for c in cell_images) + gap * (len(cell_images) - 1)
+            composite = Image.new("L", (composite_w, composite_h), 255)
+            yy = 0
+            for cell in cell_images:
+                composite.paste(cell, (0, yy))
+                yy += cell.height + gap
+            best = pytesseract.image_to_string(
+                composite,
+                lang="chi_tra",
+                config="--oem 1 --psm 6",
+                timeout=35
+            ).strip()
+        else:
+            # 偵測不到表格線時，退回整欄 OCR。
             best = pytesseract.image_to_string(
                 gray,
                 lang="chi_tra",
-                config="--oem 1 --psm 11",
-                timeout=20
+                config="--oem 1 --psm 6",
+                timeout=35
             ).strip()
+
         # 清理表格邊框被 OCR 誤認成的直線與行尾標點。
         cleaned_lines = []
         for raw_line in best.splitlines():
