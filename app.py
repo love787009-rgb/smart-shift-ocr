@@ -226,42 +226,45 @@ def normalize_name_for_match(value):
 
 
 def correct_employee_name(line):
-    """只輸出員工姓名本體；有把握才校正，不確定則保留 OCR 原文供人工確認。"""
+    """只允許輸出確認名單中的姓名；無法可靠比對的 OCR 雜訊直接丟棄。"""
     raw = line.strip()
     if not raw:
-        return raw
+        return ""
 
     normalized = normalize_name_for_match(raw)
-    if not normalized:
-        return raw
+    # 名單中的人名本體目前均為三個中文字；排除英文、數字及明顯雜訊。
+    if len(normalized) != 3 or not all("\u3400" <= ch <= "\u9fff" for ch in normalized):
+        return ""
 
-    # 先做完全比對。
-    roster = [(name, normalize_name_for_match(name)) for name in EMPLOYEE_NAMES]
+    roster = []
+    for name in EMPLOYEE_NAMES:
+        base = normalize_name_for_match(name)
+        if len(base) == 3:
+            roster.append((name, base))
+
+    # 完全符合時直接回傳標準姓名（不含括號註記）。
     for name, base in roster:
         if normalized == base:
             return base
 
-    # 姓名通常是三個中文字；容許少量錯字，但避免把短字串硬猜成姓名。
     candidates = []
     for name, base in roster:
-        if len(normalized) < 2 or len(base) < 2:
-            continue
         ratio = difflib.SequenceMatcher(None, normalized, base).ratio()
-        if len(normalized) == len(base) and ratio >= 0.55:
-            candidates.append((ratio, name, base))
-        elif abs(len(normalized) - len(base)) == 1 and ratio >= 0.72:
-            candidates.append((ratio, name, base))
+        if ratio >= 0.67:
+            candidates.append((ratio, base))
 
-    if candidates:
-        candidates.sort(key=lambda item: item[0], reverse=True)
-        best_ratio, best_name, best_base = candidates[0]
-        second_ratio = candidates[1][0] if len(candidates) > 1 else 0
-        # 最佳候選必須有足夠優勢；不確定時保留原始 OCR 結果。
-        if best_ratio >= 0.66 and (len(candidates) == 1 or best_ratio - second_ratio >= 0.08):
-            return best_base
+    if not candidates:
+        return ""
 
-    # 不在名單內的雜訊仍保留，方便主管人工檢查，不擅自改成某位員工。
-    return normalized
+    candidates.sort(key=lambda item: item[0], reverse=True)
+    best_ratio, best_base = candidates[0]
+    second_ratio = candidates[1][0] if len(candidates) > 1 else 0
+
+    # 只有分數足夠且明顯勝過第二名，才自動校正。
+    if best_ratio >= 0.67 and (len(candidates) == 1 or best_ratio - second_ratio >= 0.12):
+        return best_base
+
+    return ""
 
 @app.get("/")
 def home():
@@ -380,7 +383,11 @@ def ocr():
             line = raw_line.replace("|", "").replace("｜", "").strip()
             line = re.sub(r"^[\\s·•,，。;；:：]+|[\\s·•,，。;；:：]+$", "", line)
             if line:
-                cleaned_lines.append(correct_employee_name(line))
+                corrected = correct_employee_name(line)
+                if corrected:
+                    cleaned_lines.append(corrected)
+        # 同一欄若有重複辨識結果，只保留第一次出現的姓名。
+        cleaned_lines = list(dict.fromkeys(cleaned_lines))
         best = "\n".join(cleaned_lines)
         return jsonify(text=best)
     except Exception as exc:
