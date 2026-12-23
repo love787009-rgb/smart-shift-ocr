@@ -250,7 +250,7 @@ def correct_employee_name(line):
     candidates = []
     for name, base in roster:
         ratio = difflib.SequenceMatcher(None, normalized, base).ratio()
-        if ratio >= 0.67:
+        if ratio >= 0.65:
             candidates.append((ratio, base))
 
     if not candidates:
@@ -261,7 +261,7 @@ def correct_employee_name(line):
     second_ratio = candidates[1][0] if len(candidates) > 1 else 0
 
     # 只有分數足夠且明顯勝過第二名，才自動校正。
-    if best_ratio >= 0.67 and (len(candidates) == 1 or best_ratio - second_ratio >= 0.12):
+    if best_ratio >= 0.65 and (len(candidates) == 1 or best_ratio - second_ratio >= 0.12):
         return best_base
 
     return ""
@@ -325,51 +325,36 @@ def ocr():
                     continue
                 cell_images.append(cell)
 
-        def recognize_cell(cell):
-            # 表格中的單格字體通常很小：放大後以單行模式辨識。
-            scale = min(5.0, max(2.5, 150 / max(1, cell.height)))
-            enlarged = cell.resize(
-                (max(1, int(cell.width * scale)), max(1, int(cell.height * scale))),
-                Image.Resampling.LANCZOS
-            )
-            variants = [
-                ImageOps.autocontrast(enlarged),
-                ImageOps.autocontrast(enlarged).point(lambda v: 0 if v < 175 else 255)
-            ]
-            candidates = []
-            for variant in variants:
-                data = pytesseract.image_to_data(
-                    variant,
-                    lang="chi_tra",
-                    config="--oem 1 --psm 7",
-                    output_type=pytesseract.Output.DICT,
-                    timeout=8
-                )
-                words = []
-                confidences = []
-                for word, conf in zip(data["text"], data["conf"]):
-                    word = word.strip()
-                    try:
-                        confidence = float(conf)
-                    except (TypeError, ValueError):
-                        confidence = -1
-                    if word and confidence >= 0:
-                        words.append(word)
-                        confidences.append(confidence)
-                text = "".join(words).strip()
-                if text:
-                    # 信心度為主，中文比例作為輕微輔助，避免偏好英文雜訊。
-                    cjk = sum(1 for ch in text if "\u3400" <= ch <= "\u9fff")
-                    latin = sum(1 for ch in text if ch.isascii() and ch.isalpha())
-                    score = (sum(confidences) / max(1, len(confidences))) + cjk * 0.25 - latin * 1.5
-                    candidates.append((score, text))
-            return max(candidates, default=(0, ""))[1]
-
         if cell_images:
-            recognized = [recognize_cell(cell) for cell in cell_images]
-            best = "\n".join(text for text in recognized if text)
+            # 將每個儲存格分開裁切、放大，再以白色間距垂直拼接。
+            # 這樣仍保留逐格邊界，但只啟動一次 OCR，降低逐格辨識耗時。
+            enlarged_cells = []
+            for cell in cell_images:
+                cell = ImageOps.autocontrast(cell.convert("L"))
+                scale = 6
+                cell = cell.resize(
+                    (max(1, cell.width * scale), max(1, cell.height * scale)),
+                    Image.Resampling.LANCZOS
+                )
+                cell = ImageEnhance.Contrast(cell).enhance(1.5)
+                enlarged_cells.append(cell)
+
+            montage_width = max(cell.width for cell in enlarged_cells) + 24
+            montage_height = sum(cell.height for cell in enlarged_cells) + 20 * (len(enlarged_cells) + 1)
+            montage = Image.new("L", (montage_width, montage_height), 255)
+            current_y = 20
+            for cell in enlarged_cells:
+                montage.paste(cell, (12, current_y))
+                current_y += cell.height + 20
+
+            # 一張圖辨識多行；每個姓名仍由白色間距隔開。
+            best = pytesseract.image_to_string(
+                montage,
+                lang="chi_tra",
+                config="--oem 1 --psm 6",
+                timeout=35
+            ).strip()
         else:
-            # 偵測不到表格線時，退回整欄 OCR。
             best = pytesseract.image_to_string(
                 gray,
                 lang="chi_tra",
