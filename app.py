@@ -464,6 +464,28 @@ def ocr():
                 config="--oem 1 --psm 11",
                 timeout=18
             ).strip()
+
+            # 第一格「林源懋」在整欄模式容易漏掉；只在第一格補一次短 OCR。
+            # 使用較快的 3 倍放大與單行模式，並受 3 秒上限保護。
+            if cell_images:
+                first_cell = ImageOps.autocontrast(cell_images[0].convert("L"))
+                first_cell = first_cell.resize(
+                    (max(1, first_cell.width * 3), max(1, first_cell.height * 3)),
+                    Image.Resampling.LANCZOS
+                )
+                first_cell = ImageEnhance.Contrast(first_cell).enhance(1.35)
+                try:
+                    first_text = pytesseract.image_to_string(
+                        first_cell,
+                        lang="chi_tra",
+                        config="--oem 1 --psm 7",
+                        timeout=3
+                    ).strip()
+                    if first_text:
+                        best += "\n" + first_text
+                except RuntimeError:
+                    # 單格補辨識失敗不影響整欄已完成的結果。
+                    pass
         else:
             # 沒偵測到格線時，仍限制單次 OCR 的圖片尺寸與時間。
             fallback = gray
