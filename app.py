@@ -484,6 +484,9 @@ def ocr():
                 enlarged = ImageEnhance.Contrast(enlarged).enhance(1.35)
 
                 raw_cell = ""
+                corrected = ""
+
+                # 第一輪：原始灰階放大圖。
                 try:
                     raw_cell = pytesseract.image_to_string(
                         enlarged,
@@ -493,16 +496,21 @@ def ocr():
                     ).strip()
                 except RuntimeError:
                     raw_cell = ""
-
                 corrected = correct_employee_name(raw_cell) if raw_cell else ""
+
+                # 第二輪：只對第一輪未能確認的格子，嘗試銳化與二值化影像。
+                # 不使用固定格號，也不把低信心文字直接猜成姓名。
                 if not corrected:
-                    # 備援只用於主模式失敗的格子，避免 20 格都重複 OCR。
-                    for mode in (10,):
+                    variants = [
+                        ImageEnhance.Sharpness(enlarged).enhance(1.8),
+                        enlarged.point(lambda px: 255 if px > 165 else 0)
+                    ]
+                    for variant in variants:
                         try:
                             alt = pytesseract.image_to_string(
-                                enlarged,
+                                variant,
                                 lang="chi_tra",
-                                config=f"--oem 1 --psm {mode}",
+                                config="--oem 1 --psm 7",
                                 timeout=2
                             ).strip()
                         except RuntimeError:
@@ -512,12 +520,34 @@ def ocr():
                             raw_cell = alt
                             corrected = candidate
                             break
+                        if alt and not raw_cell:
+                            raw_cell = alt
+
+                # 第三輪：只在前面仍未確認時，改用單字/短行模式。
+                if not corrected:
+                    try:
+                        alt = pytesseract.image_to_string(
+                            enlarged,
+                            lang="chi_tra",
+                            config="--oem 1 --psm 10",
+                            timeout=2
+                        ).strip()
+                    except RuntimeError:
+                        alt = ""
+                    candidate = correct_employee_name(alt) if alt else ""
+                    if candidate:
+                        raw_cell = alt
+                        corrected = candidate
+                    elif alt and not raw_cell:
+                        raw_cell = alt
 
                 if corrected:
                     cell_texts.append(corrected)
                 elif raw_cell:
-                    uncertain_texts.append(re.sub(r"\s+", "", raw_cell))
-                # OCR 完全沒有讀到文字時先略過；空白格不應製造待確認項目。
+                    uncertain_texts.append(re.sub(r"\\s+", "", raw_cell))
+                else:
+                    # 已通過非空白像素篩選但 OCR 沒讀出文字，不靜默略過。
+                    uncertain_texts.append("（有內容的格子無法辨識，請核對原表）")
             best = "\n".join(cell_texts)
         else:
             # 沒偵測到格線時，仍限制單次 OCR 的圖片尺寸與時間。
