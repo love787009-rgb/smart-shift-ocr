@@ -516,10 +516,8 @@ def ocr():
                 if corrected:
                     cell_texts.append(corrected)
                 elif raw_cell:
-                    uncertain_texts.append(re.sub(r"\\s+", "", raw_cell))
-                else:
-                    # 此格已通過非空白像素檢查，但 OCR 沒讀出文字，列為待確認而非靜默略過。
-                    uncertain_texts.append("（有內容但無法辨識，請人工核對）")
+                    uncertain_texts.append(re.sub(r"\s+", "", raw_cell))
+                # OCR 完全沒有讀到文字時先略過；空白格不應製造待確認項目。
             best = "\n".join(cell_texts)
         else:
             # 沒偵測到格線時，仍限制單次 OCR 的圖片尺寸與時間。
@@ -552,8 +550,8 @@ def ocr():
             if line and line not in cleaned_lines
         ))
         return jsonify(
-            text="\\n".join(cleaned_lines),
-            uncertain="\\n".join(uncertain_lines),
+            text="\n".join(cleaned_lines),
+            uncertain="\n".join(uncertain_lines),
             cells_detected=len(cell_images)
         )
 
