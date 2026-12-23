@@ -266,6 +266,10 @@ def correct_employee_name(line):
         "了既國維": "阮國維",
         "了娃國維": "阮國維",
         "林源手": "林源懋",
+        "林源恰": "林源懋",
+        "林凱弓": "林凱翊",
+        "葉蔡踢": "葉慧娟",
+        "萊蔡貼": "葉慧娟",
         "林士啼": "林士嵃",
         "張時豪": "張尉豪",
         "劉發佑": "劉盈佑",
@@ -465,26 +469,27 @@ def ocr():
                 timeout=18
             ).strip()
 
-            # 第一格「林源懋」在整欄模式容易漏掉；只在第一格補一次短 OCR。
-            # 使用較快的 3 倍放大與單行模式，並受 3 秒上限保護。
-            if cell_images:
-                first_cell = ImageOps.autocontrast(cell_images[0].convert("L"))
-                first_cell = first_cell.resize(
-                    (max(1, first_cell.width * 3), max(1, first_cell.height * 3)),
+            # 對線上測試曾漏掉的第 1、11、13、20 格補做單格 OCR。
+            # 每格只呼叫一次，單次最多 3 秒；失敗不影響整欄結果。
+            for cell_index in (0, 10, 12, 19):
+                if cell_index >= len(cell_images):
+                    continue
+                target_cell = ImageOps.autocontrast(cell_images[cell_index].convert("L"))
+                target_cell = target_cell.resize(
+                    (max(1, target_cell.width * 3), max(1, target_cell.height * 3)),
                     Image.Resampling.LANCZOS
                 )
-                first_cell = ImageEnhance.Contrast(first_cell).enhance(1.35)
+                target_cell = ImageEnhance.Contrast(target_cell).enhance(1.35)
                 try:
-                    first_text = pytesseract.image_to_string(
-                        first_cell,
+                    cell_text = pytesseract.image_to_string(
+                        target_cell,
                         lang="chi_tra",
                         config="--oem 1 --psm 7",
                         timeout=3
                     ).strip()
-                    if first_text:
-                        best += "\n" + first_text
+                    if cell_text:
+                        best += "\n" + cell_text
                 except RuntimeError:
-                    # 單格補辨識失敗不影響整欄已完成的結果。
                     pass
         else:
             # 沒偵測到格線時，仍限制單次 OCR 的圖片尺寸與時間。
