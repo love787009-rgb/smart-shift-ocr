@@ -33,7 +33,7 @@ small,.hint{color:#64766d}
 </style>
 <div class="card">
 <h1>Smart Shift｜直向欄位辨識</h1>
-<p>先上傳排班表照片，再用手指或滑鼠框選<strong>一個直向欄位</strong>。請從欄位左上角拖曳到右下角，盡量包含整欄姓名，不要框到隔壁欄。</p>
+<p>先上傳排班表照片，再用手指或滑鼠框選<strong>台中矽品的人名欄</strong>。只輸出姓名；(機)、(金新) 等括號註記會自動忽略。請勿框到隔壁欄。</p>
 <input id="photo" type="file" accept="image/*" capture="environment">
 <div id="stage" hidden><canvas id="canvas"></canvas></div>
 <button id="clear" type="button" hidden>清除框選，重新選取</button>
@@ -41,11 +41,11 @@ small,.hint{color:#64766d}
 <button id="go" disabled>辨識這一整欄</button>
 </div>
 <div class="card">
-<b>辨識結果（可手動修改）</b>
+<b>辨識結果（只保留姓名，可手動修改）</b>
 <textarea id="result" placeholder="辨識完成後，每行顯示一筆辨識文字…"></textarea>
 <button id="copy" type="button">複製辨識結果</button>
 <button id="addPeople" type="button">確認並加入可排班人員</button>
-<small>請先核對姓名，再加入名單。重複姓名會自動略過。</small>
+<small>括號註記會忽略；請核對姓名後再加入名單。重複姓名會自動略過。</small>
 </div>
 <div class="card">
 <b>可排班人員名單</b>
@@ -220,43 +220,48 @@ EMPLOYEE_NAMES = [
 def normalize_name_for_match(value):
     value = re.sub(r"[\s|｜·•,，。;；:：]", "", value)
     value = value.replace("（", "(").replace("）", ")")
+    # 括號內的「機／金新／其他註記」不屬於要輸出的姓名。
+    value = re.sub(r"\([^)]*\)", "", value)
     return value
 
+
 def correct_employee_name(line):
-    """只在高度相似時套用員工名單；不確定的 OCR 文字原樣保留。"""
+    """只輸出員工姓名本體；有把握才校正，不確定則保留 OCR 原文供人工確認。"""
     raw = line.strip()
     if not raw:
         return raw
+
     normalized = normalize_name_for_match(raw)
     if not normalized:
         return raw
 
-    # 先做完全比對（包含括號註記）。
-    for name in EMPLOYEE_NAMES:
-        if normalized == normalize_name_for_match(name):
-            return name
+    # 先做完全比對。
+    roster = [(name, normalize_name_for_match(name)) for name in EMPLOYEE_NAMES]
+    for name, base in roster:
+        if normalized == base:
+            return base
 
-    # 再比對不含括號註記的姓名，讓 OCR 漏掉註記時仍能校正姓名。
+    # 姓名通常是三個中文字；容許少量錯字，但避免把短字串硬猜成姓名。
     candidates = []
-    base = re.sub(r"\([^)]*\)", "", normalized)
-    for name in EMPLOYEE_NAMES:
-        canonical = normalize_name_for_match(name)
-        canonical_base = re.sub(r"\([^)]*\)", "", canonical)
-        if not canonical_base:
+    for name, base in roster:
+        if len(normalized) < 2 or len(base) < 2:
             continue
-        ratio = difflib.SequenceMatcher(None, base, canonical_base).ratio()
-        if len(base) == len(canonical_base) and ratio >= 0.66:
-            candidates.append((ratio, name))
-        elif abs(len(base) - len(canonical_base)) <= 1 and ratio >= 0.78:
-            candidates.append((ratio, name))
+        ratio = difflib.SequenceMatcher(None, normalized, base).ratio()
+        if len(normalized) == len(base) and ratio >= 0.55:
+            candidates.append((ratio, name, base))
+        elif abs(len(normalized) - len(base)) == 1 and ratio >= 0.72:
+            candidates.append((ratio, name, base))
 
     if candidates:
-        candidates.sort(reverse=True)
-        best_ratio, best_name = candidates[0]
-        # 短姓名容易撞名；若第一、第二名分數太接近，不自動猜。
-        if len(candidates) == 1 or best_ratio - candidates[1][0] >= 0.12:
-            return best_name
-    return raw
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        best_ratio, best_name, best_base = candidates[0]
+        second_ratio = candidates[1][0] if len(candidates) > 1 else 0
+        # 最佳候選必須有足夠優勢；不確定時保留原始 OCR 結果。
+        if best_ratio >= 0.66 and (len(candidates) == 1 or best_ratio - second_ratio >= 0.08):
+            return best_base
+
+    # 不在名單內的雜訊仍保留，方便主管人工檢查，不擅自改成某位員工。
+    return normalized
 
 @app.get("/")
 def home():
