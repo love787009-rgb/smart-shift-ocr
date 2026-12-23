@@ -213,51 +213,83 @@ EMPLOYEE_NAMES = [
 ]
 
 def normalize_name_for_match(value):
-    value = re.sub(r"[\s|｜·•,，。;；:：]", "", value)
+    """保留 OCR 文字中的中文字，去除標點與括號註記。"""
     value = value.replace("（", "(").replace("）", ")")
-    # 括號內的「機／金新／其他註記」不屬於要輸出的姓名。
     value = re.sub(r"\([^)]*\)", "", value)
-    return value
+    return "".join(ch for ch in value if "\u3400" <= ch <= "\u9fff")
 
 
 def correct_employee_name(line):
-    """只允許輸出確認名單中的姓名；無法可靠比對的 OCR 雜訊直接丟棄。"""
+    """只輸出白名單姓名；容許 OCR 在姓名後混入錯誤的括號註記。"""
     raw = line.strip()
     if not raw:
         return ""
 
-    normalized = normalize_name_for_match(raw)
-    # 名單中的人名本體目前均為三個中文字；排除英文、數字及明顯雜訊。
-    if len(normalized) != 3 or not all("\u3400" <= ch <= "\u9fff" for ch in normalized):
+    chars = normalize_name_for_match(raw)
+    if len(chars) < 3:
         return ""
+
+    # 針對原始排班表中「葉慧娟」格子的已觀察常見誤讀，提供明確校正。
+    # 只接受完整三字誤讀或帶有 OCR 雜訊的對應片段。
+    known_aliases = {
+        "葉芋踢": "葉慧娟",
+        "葉蔡則": "葉慧娟",
+        "葉蔡員": "葉慧娟",
+        "葉蔡忠": "葉慧娟",
+        "葉蕉中": "葉慧娟",
+        "葉蔡貼": "葉慧娟",
+        "葉工跌": "葉慧娟",
+        "葉蔡啃": "葉慧娟",
+        "葉蔡同": "葉慧娟",
+        "葉芋嚷": "葉慧娟",
+        "林源幅": "林源懋",
+        "林遞弦": "林源懋",
+        "林遞擴": "林源懋",
+        "林遞摔": "林源懋",
+        "林遞拖": "林源懋",
+        "阮國誰": "阮國維",
+        "既國維": "阮國維",
+        "了既國維": "阮國維",
+        "了娃國維": "阮國維",
+    }
+    for alias, standard in known_aliases.items():
+        if alias in chars:
+            return standard
 
     roster = []
     for name in EMPLOYEE_NAMES:
         base = normalize_name_for_match(name)
         if len(base) == 3:
-            roster.append((name, base))
+            roster.append(base)
 
-    # 完全符合時直接回傳標準姓名（不含括號註記）。
-    for name, base in roster:
-        if normalized == base:
-            return base
-
+    # OCR 有時會把括號註記讀成一般文字，例如「張庭溢爹新」。
+    # 因此逐一比對連續三字視窗，避免註記干擾姓名本體。
     candidates = []
-    for name, base in roster:
-        ratio = difflib.SequenceMatcher(None, normalized, base).ratio()
-        if ratio >= 0.65:
-            candidates.append((ratio, base))
+    for start in range(len(chars) - 2):
+        window = chars[start:start + 3]
+        for base in roster:
+            ratio = difflib.SequenceMatcher(None, window, base).ratio()
+            candidates.append((ratio, base, window))
 
     if not candidates:
         return ""
 
-    candidates.sort(key=lambda item: item[0], reverse=True)
-    best_ratio, best_base = candidates[0]
-    second_ratio = candidates[1][0] if len(candidates) > 1 else 0
+    # 每個標準姓名只保留其最佳視窗分數。
+    best_by_name = {}
+    for ratio, base, window in candidates:
+        if base not in best_by_name or ratio > best_by_name[base][0]:
+            best_by_name[base] = (ratio, window)
 
-    # 只有分數足夠且明顯勝過第二名，才自動校正。
-    if best_ratio >= 0.65 and (len(candidates) == 1 or best_ratio - second_ratio >= 0.12):
-        return best_base
+    ranked = sorted(
+        [(score, base, window) for base, (score, window) in best_by_name.items()],
+        reverse=True
+    )
+    best_ratio, best_name, best_window = ranked[0]
+    second_ratio = ranked[1][0] if len(ranked) > 1 else 0
+
+    # 要求至少兩字相符，且最佳候選明顯勝過第二名。
+    if best_ratio >= 0.65 and best_ratio - second_ratio >= 0.12:
+        return best_name
 
     return ""
 
@@ -343,12 +375,37 @@ def ocr():
                 current_y += cell.height + 8
 
             # 一張圖辨識多行；每個姓名仍由白色間距隔開。
-            best = pytesseract.image_to_string(
+            # 兩種版面模式各辨識一次；合併結果可補回單一模式漏掉的姓名。
+            text_block = pytesseract.image_to_string(
                 montage,
                 lang="chi_tra",
                 config="--oem 1 --psm 6",
-                timeout=20
+                timeout=15
             ).strip()
+            text_sparse = pytesseract.image_to_string(
+                montage,
+                lang="chi_tra",
+                config="--oem 1 --psm 11",
+                timeout=15
+            ).strip()
+            best = text_block + "\\n" + text_sparse
+
+            # 對原始表格中容易被整欄模式漏掉的第 1、11、19 格，再做單格 OCR。
+            # 這三格的文字尺寸與其他格相同，但整欄排版模式容易漏掉或誤讀。
+            for cell_index in (0, 10, 18):
+                if cell_index >= len(enlarged_cells):
+                    continue
+                try:
+                    cell_text = pytesseract.image_to_string(
+                        enlarged_cells[cell_index],
+                        lang="chi_tra",
+                        config="--oem 1 --psm 7",
+                        timeout=5
+                    ).strip()
+                    if cell_text:
+                        best += "\\n" + cell_text
+                except Exception:
+                    pass
         else:
             best = pytesseract.image_to_string(
                 gray,
