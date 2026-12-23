@@ -163,7 +163,7 @@ status.textContent='已載入 '+people.length+' 位可排班人員（含已確�
 """
 
 def prepare_crop(image, box):
-    """Crop the selected column and prepare one OCR-friendly image."""
+    """Crop the selected column and retain native resolution for accurate grid detection."""
     im = ImageOps.exif_transpose(image).convert("L")
     x, y, w, h = box
     left = max(0, min(im.width - 1, int(x * im.width)))
@@ -171,16 +171,11 @@ def prepare_crop(image, box):
     right = max(left + 1, min(im.width, int((x + w) * im.width)))
     bottom = max(top + 1, min(im.height, int((y + h) * im.height)))
     im = im.crop((left, top, right, bottom))
-
-    # A moderate upscale is usually enough for printed spreadsheet cells.
-    scale = min(3.0, max(1.5, 2000 / max(im.size)))
-    im = im.resize(
-        (max(1, int(im.width * scale)), max(1, int(im.height * scale))),
-        Image.Resampling.BILINEAR
-    )
+    # Keep original pixel dimensions. Upscaling happens only after each cell is isolated.
     im = ImageOps.autocontrast(im)
-    im = ImageEnhance.Contrast(im).enhance(1.35)
+    im = ImageEnhance.Contrast(im).enhance(1.15)
     return im
+
 
 def quality_score(text):
     text = text.strip()
@@ -300,7 +295,7 @@ def ocr():
             dark = sum(1 for xx in probe_xs if px[xx, yy] < 115)
             row_scores.append(dark / max(1, len(probe_xs)))
 
-        line_rows = [yy for yy, score in enumerate(row_scores) if score >= 0.72]
+        line_rows = [yy for yy, score in enumerate(row_scores) if score >= 0.65]
         line_groups = []
         for yy in line_rows:
             if not line_groups or yy > line_groups[-1][-1] + 2:
@@ -315,7 +310,7 @@ def ocr():
             left = int(width * 0.045)
             right = int(width * 0.955)
             for y1, y2 in zip(boundaries, boundaries[1:]):
-                top, bottom = y1 + 3, y2 - 3
+                top, bottom = y1 + 2, y2 - 2
                 if bottom - top < 10:
                     continue
                 cell = gray.crop((left, top, right, bottom))
@@ -331,7 +326,7 @@ def ocr():
             enlarged_cells = []
             for cell in cell_images:
                 cell = ImageOps.autocontrast(cell.convert("L"))
-                scale = 6
+                scale = 3
                 cell = cell.resize(
                     (max(1, cell.width * scale), max(1, cell.height * scale)),
                     Image.Resampling.LANCZOS
@@ -340,19 +335,19 @@ def ocr():
                 enlarged_cells.append(cell)
 
             montage_width = max(cell.width for cell in enlarged_cells) + 24
-            montage_height = sum(cell.height for cell in enlarged_cells) + 20 * (len(enlarged_cells) + 1)
+            montage_height = sum(cell.height for cell in enlarged_cells) + 8 * (len(enlarged_cells) + 1)
             montage = Image.new("L", (montage_width, montage_height), 255)
-            current_y = 20
+            current_y = 8
             for cell in enlarged_cells:
-                montage.paste(cell, (12, current_y))
-                current_y += cell.height + 20
+                montage.paste(cell, (6, current_y))
+                current_y += cell.height + 8
 
             # 一張圖辨識多行；每個姓名仍由白色間距隔開。
             best = pytesseract.image_to_string(
                 montage,
                 lang="chi_tra",
                 config="--oem 1 --psm 6",
-                timeout=35
+                timeout=20
             ).strip()
         else:
             best = pytesseract.image_to_string(
