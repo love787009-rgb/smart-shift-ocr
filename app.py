@@ -109,11 +109,20 @@ go.onclick=async()=>{
  go.disabled=true;status.textContent='正在辨識所選欄位，請稍候…';result.value='';
  try{
   const fd=new FormData();fd.append('image',f);fd.append('x',selection.x);fd.append('y',selection.y);fd.append('w',selection.w);fd.append('h',selection.h);
-  const r=await fetch('/api/ocr',{method:'POST',body:fd});const j=await r.json();
-  if(!r.ok)throw new Error(j.error||'辨識失敗');
+  const r=await fetch('/api/ocr',{method:'POST',body:fd,headers:{'Accept':'application/json'}});
+  const body=await r.text();
+  let j=null;
+  try{j=JSON.parse(body);}catch(parseError){
+   const preview=(body||'').replace(/\\s+/g,' ').slice(0,160);
+   if(r.status===502||r.status===503||r.status===504){
+    throw new Error('辨識伺服器暫時忙碌（HTTP '+r.status+'），請等 20～30 秒再試。');
+   }
+   throw new Error('伺服器沒有回傳 JSON（HTTP '+r.status+'）。可能是服務暫時異常，請重新整理後再試。'+(preview?' 回應：'+preview:''));
+  }
+  if(!r.ok)throw new Error((j&&j.error)||('辨識失敗（HTTP '+r.status+'）'));
   result.value=j.text||'';
   status.textContent=j.text?'辨識完成。結果已依直向欄位讀取，請人工核對姓名。':'沒有讀到可用文字，請放大照片或重新框選欄位。';
- }catch(e){status.textContent='錯誤：'+e.message;}finally{go.disabled=!selection;}
+ }catch(e){status.textContent='錯誤：'+(e&&e.message?e.message:'連線失敗，請重新整理後再試。');}finally{go.disabled=!selection;}
 };
 document.querySelector('#copy').onclick=async()=>{
  try{await navigator.clipboard.writeText(result.value);status.textContent='已複製辨識結果。';}
@@ -310,6 +319,34 @@ def correct_employee_name(line):
 @app.get("/")
 def home():
     return render_template_string(PAGE)
+
+@app.errorhandler(413)
+def request_entity_too_large(_error):
+    if request.path.startswith("/api/"):
+        return jsonify(error="照片檔案太大，請改用較小或壓縮後的 JPG/PNG（上限 8 MB）。"), 413
+    return "檔案太大，請返回頁面重新操作。", 413
+
+
+@app.errorhandler(404)
+def api_not_found(_error):
+    if request.path.startswith("/api/"):
+        return jsonify(error="找不到辨識 API，請重新整理網站；若仍發生，代表部署版本可能尚未更新。"), 404
+    return "找不到頁面。", 404
+
+
+@app.errorhandler(405)
+def api_method_not_allowed(_error):
+    if request.path.startswith("/api/"):
+        return jsonify(error="辨識請求方式不正確，請重新整理後再試。"), 405
+    return "不支援此請求方式。", 405
+
+
+@app.errorhandler(500)
+def internal_server_error(_error):
+    if request.path.startswith("/api/"):
+        return jsonify(error="伺服器內部發生錯誤，請稍候再試；若持續發生，請檢查 Render Logs。"), 500
+    return "伺服器暫時發生錯誤，請稍後再試。", 500
+
 
 @app.post("/api/ocr")
 def ocr():
