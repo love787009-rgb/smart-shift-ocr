@@ -267,6 +267,7 @@ def correct_employee_name(line):
         "了娃國維": "阮國維",
         "林源手": "林源懋",
         "林源恰": "林源懋",
+        "林濾擴": "林源懋",
         "林凱弓": "林凱翊",
         "葉蔡踢": "葉慧娟",
         "萊蔡貼": "葉慧娟",
@@ -462,35 +463,23 @@ def ocr():
                     (max(1, int(montage.width * ratio)), max(1, int(montage.height * ratio))),
                     Image.Resampling.LANCZOS
                 )
-            best = pytesseract.image_to_string(
-                montage,
-                lang="chi_tra",
-                config="--oem 1 --psm 11",
-                timeout=18
-            ).strip()
-
-            # 對線上測試曾漏掉的第 1、11、13、20 格補做單格 OCR。
-            # 每格只呼叫一次，單次最多 3 秒；失敗不影響整欄結果。
-            for cell_index in (0, 10, 12, 19):
-                if cell_index >= len(cell_images):
-                    continue
-                target_cell = ImageOps.autocontrast(cell_images[cell_index].convert("L"))
-                target_cell = target_cell.resize(
-                    (max(1, target_cell.width * 3), max(1, target_cell.height * 3)),
-                    Image.Resampling.LANCZOS
-                )
-                target_cell = ImageEnhance.Contrast(target_cell).enhance(1.35)
+            # 以兩種版面模式辨識同一份逐格拼接圖。
+            # PSM 6 較容易讀出連續姓名；PSM 11 有時能補回第一格等稀疏文字。
+            # 每次各自設時限；其中一種超時時，仍保留另一種的結果。
+            results = []
+            for mode in (6, 11):
                 try:
-                    cell_text = pytesseract.image_to_string(
-                        target_cell,
+                    text_result = pytesseract.image_to_string(
+                        montage,
                         lang="chi_tra",
-                        config="--oem 1 --psm 7",
-                        timeout=3
+                        config=f"--oem 1 --psm {mode}",
+                        timeout=9
                     ).strip()
-                    if cell_text:
-                        best += "\n" + cell_text
+                    if text_result:
+                        results.append(text_result)
                 except RuntimeError:
-                    pass
+                    continue
+            best = "\n".join(results)
         else:
             # 沒偵測到格線時，仍限制單次 OCR 的圖片尺寸與時間。
             fallback = gray
