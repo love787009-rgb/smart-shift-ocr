@@ -117,8 +117,18 @@ document.querySelector('#copy').onclick=async()=>{
 
 const peopleList=document.querySelector('#peopleList');
 const PEOPLE_KEY='smart_shift_schedulable_people_v1';
+const CONFIRMED_EMPLOYEES = [
+ "林源懋","羅琮愷","洪士佳","林士嵃","張益城(機)",
+ "劉盈佑","羅圓德","張尉豪(北七)","林品儀(機)","陳奇泓",
+ "葉慧娟","魏又新(機)","林柏宏(機)","林凱翊(機)",
+ "張庭悠(金新)","蔡天賜(金新)","吳長江(金新)","艾瑞克(金新)",
+ "阮國維(金新)","黃芳南(金新)"
+];
 let people=[];
 try{people=JSON.parse(localStorage.getItem(PEOPLE_KEY)||'[]');if(!Array.isArray(people))people=[];}catch(e){people=[];}
+for(const name of CONFIRMED_EMPLOYEES){
+ if(!people.includes(name))people.push(name);
+}
 function savePeople(){localStorage.setItem(PEOPLE_KEY,JSON.stringify(people));renderPeople();}
 function renderPeople(){
  peopleList.innerHTML='';
@@ -147,6 +157,7 @@ document.querySelector('#clearPeople').onclick=()=>{
  people=[];savePeople();status.textContent='可排班人員名單已清空。';
 };
 renderPeople();
+status.textContent='已載入 '+people.length+' 位可排班人員（含已確認的 20 位基本名單）。';
 </script>
 </html>
 """
@@ -184,22 +195,26 @@ def quality_score(text):
 # 由使用者確認的 Excel 排班表整理出的姓名校正名單。
 # 保留表格中的「(機)／(承得)／(金新)」等註記，供 OCR 校正時比對。
 EMPLOYEE_NAMES = [
-    "林源愷", "洪士佳", "林士峯", "張益城(機)", "林品融(機)", "彭維鈞",
-    "蕭育豪(機)", "葉芸娟", "陳奇泓", "劉根豪(機)", "張財豪", "羅琮凱(機)",
-    "羅面德", "劉盈佑", "張庭逸(金新)", "蔡天賜(金新)", "吳長江(金新)",
-    "劉佳柔", "陳文林", "吳岳翰", "古國源", "張德偉(機)", "施少淇(機)",
-    "阮國維(金新)", "黃芳南(金新)",
-    "賴欽郎(機)", "劉育明", "阮永新", "黃浩軒", "姚天仁",
-    "吳岳庭(機)", "蔡敏彥", "阮進興(承得)", "蔡季恒(機)", "范盛安",
-    "盧勝全(機)", "盧勝展", "陳怡汝", "邱子豪(機)", "黃曉明(機)",
-    "施柏年(機)", "張人翰(機)", "林仕宸(機)", "林建忠(機)", "譚木春(機)",
-    "蔡承翰(機)", "林祐賢(機)", "黃興昊(機)", "彭嘉濱", "鄭銘賢",
-    "孫文津", "蔡佳宸", "曾騰炫", "彭湘毅", "張佩芳(機)",
-    "林圳翔(機)", "林柏宏(機)", "盧承慶", "陳庭宜", "謝柏峰",
-    "李慶台(機)", "翁國揚(承得)", "沈育仁(機)", "施天耀(機)",
-    "莊汶融(機)", "湯士傑", "鄒又新(機)",
-    "賴信宏(承得)", "阮長江(承得)", "周建均(承得)", "張廷安(承得)",
-    "林宜德(承得)"
+    "林源懋",
+    "羅琮愷",
+    "洪士佳",
+    "林士嵃",
+    "張益城(機)",
+    "劉盈佑",
+    "羅圓德",
+    "張尉豪(北七)",
+    "林品儀(機)",
+    "陳奇泓",
+    "葉慧娟",
+    "魏又新(機)",
+    "林柏宏(機)",
+    "林凱翊(機)",
+    "張庭悠(金新)",
+    "蔡天賜(金新)",
+    "吳長江(金新)",
+    "艾瑞克(金新)",
+    "阮國維(金新)",
+    "黃芳南(金新)"
 ]
 
 def normalize_name_for_match(value):
