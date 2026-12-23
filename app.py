@@ -267,6 +267,12 @@ def correct_employee_name(line):
         "了娃國維": "阮國維",
         "林源手": "林源懋",
         "林源恰": "林源懋",
+        "張時膺": "張尉豪",
+        "林辣悶": "林凱翊",
+        "萊蔡娼": "葉慧娟",
+        "劉有發條": "劉盈佑",
+        "護士佳": "洪士佳",
+        "林源括": "林源懋",
         "林濾擴": "林源懋",
         "林凱弓": "林凱翊",
         "葉蔡踢": "葉慧娟",
@@ -437,49 +443,50 @@ def ocr():
                     cell_images.append(cell)
 
         if cell_images:
-            # 單次 OCR：逐格放大 3 倍後垂直拼接，控制總像素量。
-            enlarged_cells = []
+            # 固定版型下逐格辨識：每格獨立 OCR，避免拼接後文字跨格混讀。
+            # 先跑快速 PSM 7；只有空白或無法校正的格子才使用 PSM 8/10/13 補讀。
+            cell_texts = []
             for cell in cell_images[:40]:
-                cell = ImageOps.autocontrast(cell.convert("L"))
-                cell = cell.resize(
-                    (max(1, cell.width * 3), max(1, cell.height * 3)),
+                base_cell = ImageOps.autocontrast(cell.convert("L"))
+                enlarged = base_cell.resize(
+                    (max(1, base_cell.width * 3), max(1, base_cell.height * 3)),
                     Image.Resampling.LANCZOS
                 )
-                enlarged_cells.append(ImageEnhance.Contrast(cell).enhance(1.35))
+                enlarged = ImageEnhance.Contrast(enlarged).enhance(1.35)
 
-            montage_width = max(cell.width for cell in enlarged_cells) + 12
-            montage_height = sum(cell.height for cell in enlarged_cells) + 8 * (len(enlarged_cells) + 1)
-            montage = Image.new("L", (montage_width, montage_height), 255)
-            current_y = 8
-            for cell in enlarged_cells:
-                montage.paste(cell, (6, current_y))
-                current_y += cell.height + 8
-
-            # 保守限制 OCR 輸入尺寸，防止極高照片拖垮 Tesseract。
-            max_pixels = 1_800_000
-            if montage.width * montage.height > max_pixels:
-                ratio = (max_pixels / (montage.width * montage.height)) ** 0.5
-                montage = montage.resize(
-                    (max(1, int(montage.width * ratio)), max(1, int(montage.height * ratio))),
-                    Image.Resampling.LANCZOS
-                )
-            # 以兩種版面模式辨識同一份逐格拼接圖。
-            # PSM 6 較容易讀出連續姓名；PSM 11 有時能補回第一格等稀疏文字。
-            # 每次各自設時限；其中一種超時時，仍保留另一種的結果。
-            results = []
-            for mode in (6, 11):
+                raw_cell = ""
                 try:
-                    text_result = pytesseract.image_to_string(
-                        montage,
+                    raw_cell = pytesseract.image_to_string(
+                        enlarged,
                         lang="chi_tra",
-                        config=f"--oem 1 --psm {mode}",
-                        timeout=9
+                        config="--oem 1 --psm 7",
+                        timeout=3
                     ).strip()
-                    if text_result:
-                        results.append(text_result)
                 except RuntimeError:
-                    continue
-            best = "\n".join(results)
+                    raw_cell = ""
+
+                corrected = correct_employee_name(raw_cell) if raw_cell else ""
+                if not corrected:
+                    # 備援只用於主模式失敗的格子，避免 20 格都重複 OCR。
+                    for mode in (10,):
+                        try:
+                            alt = pytesseract.image_to_string(
+                                enlarged,
+                                lang="chi_tra",
+                                config=f"--oem 1 --psm {mode}",
+                                timeout=2
+                            ).strip()
+                        except RuntimeError:
+                            continue
+                        candidate = correct_employee_name(alt) if alt else ""
+                        if candidate:
+                            raw_cell = alt
+                            corrected = candidate
+                            break
+
+                if corrected:
+                    cell_texts.append(corrected)
+            best = "\n".join(cell_texts)
         else:
             # 沒偵測到格線時，仍限制單次 OCR 的圖片尺寸與時間。
             fallback = gray
