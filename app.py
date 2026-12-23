@@ -49,8 +49,12 @@ small,.hint{color:#64766d}
 <b>辨識結果（只保留姓名，可手動修改）</b>
 <textarea id="result" placeholder="辨識完成後，每行顯示一筆辨識文字…"></textarea>
 <button id="copy" type="button">複製辨識結果</button>
-<button id="addPeople" type="button">確認並加入可排班人員</button>
-<small>括號註記會忽略；請核對姓名後再加入名單。重複姓名會自動略過。</small>
+<div id="uncertainBox" hidden style="margin-top:14px">
+ <b>待確認文字（只有不確定的項目需要處理）</b>
+ <textarea id="uncertain" placeholder="沒有待確認項目" style="min-height:100px"></textarea>
+ <button id="confirmUncertain" type="button">確認待確認姓名並加入</button>
+</div>
+<small>確定的員工會自動加入可排班人員；只有無法可靠比對的文字才需要主管確認。</small>
 </div>
 <div class="card">
 <b>可排班人員名單</b>
@@ -121,7 +125,14 @@ go.onclick=async()=>{
   }
   if(!r.ok)throw new Error((j&&j.error)||('辨識失敗（HTTP '+r.status+'）'));
   result.value=j.text||'';
-  status.textContent=j.text?'辨識完成。結果已依直向欄位讀取，請人工核對姓名。':'沒有讀到可用文字，請放大照片或重新框選欄位。';
+  const uncertainBox=document.querySelector('#uncertainBox');
+  const uncertain=document.querySelector('#uncertain');
+  uncertain.value=j.uncertain||'';
+  uncertainBox.hidden=!uncertain.value.trim();
+  const added=addNamesToPeople(result.value);
+  status.textContent=(j.text||uncertain.value)
+    ? `辨識完成：自動加入 ${added} 位確定姓名。${uncertain.value.trim()?'另有文字需要主管確認。':'沒有待確認項目。'}`
+    : '沒有讀到可用文字，請放大照片或重新框選欄位。';
  }catch(e){status.textContent='錯誤：'+(e&&e.message?e.message:'連線失敗，請重新整理後再試。');}finally{go.disabled=!selection;}
 };
 document.querySelector('#copy').onclick=async()=>{
@@ -130,7 +141,7 @@ document.querySelector('#copy').onclick=async()=>{
 };
 
 const peopleList=document.querySelector('#peopleList');
-const PEOPLE_KEY='smart_shift_schedulable_people_v1';
+const PEOPLE_KEY='smart_shift_schedulable_people_v2';
 const CONFIRMED_EMPLOYEES = [
  "林源懋","羅琮愷","洪士佳","林士嵃","張益城(機)",
  "劉盈佑","羅圓德","張尉豪(北七)","林品儀(機)","陳奇泓",
@@ -140,10 +151,24 @@ const CONFIRMED_EMPLOYEES = [
 ];
 let people=[];
 try{people=JSON.parse(localStorage.getItem(PEOPLE_KEY)||'[]');if(!Array.isArray(people))people=[];}catch(e){people=[];}
-for(const name of CONFIRMED_EMPLOYEES){
- if(!people.includes(name))people.push(name);
-}
 function savePeople(){localStorage.setItem(PEOPLE_KEY,JSON.stringify(people));renderPeople();}
+function normalizePersonName(value){
+ return (value||'').replace(/（.*?）|\\(.*?\\)/g,'').replace(/\\s+/g,'').trim();
+}
+function addNamesToPeople(text){
+ let added=0;
+ const known=CONFIRMED_EMPLOYEES;
+ for(const raw of (text||'').split(/\\r?\\n/)){
+  const candidate=normalizePersonName(raw);
+  if(!candidate)continue;
+  const matched=known.find(name=>normalizePersonName(name)===candidate);
+  if(matched&&!people.some(x=>normalizePersonName(x)===candidate)){
+   people.push(matched);added++;
+  }
+ }
+ savePeople();
+ return added;
+}
 function renderPeople(){
  peopleList.innerHTML='';
  if(!people.length){peopleList.textContent='目前尚未加入人員。';return;}
@@ -156,22 +181,25 @@ function renderPeople(){
   row.append(label,del);peopleList.append(row);
  });
 }
-document.querySelector('#addPeople').onclick=()=>{
- const lines=result.value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
- if(!lines.length){status.textContent='目前沒有辨識結果可以加入。';return;}
- let added=0,duplicates=0;
- for(const name of lines){
-  if(!people.some(x=>x.toLocaleLowerCase()===name.toLocaleLowerCase())){people.push(name);added++;}
-  else duplicates++;
+document.querySelector('#confirmUncertain').onclick=()=>{
+ const lines=document.querySelector('#uncertain').value.split(/\\r?\\n/).map(x=>x.trim()).filter(Boolean);
+ if(!lines.length){status.textContent='目前沒有待確認文字。';return;}
+ let added=0;
+ for(const raw of lines){
+  const candidate=normalizePersonName(raw);
+  const matched=CONFIRMED_EMPLOYEES.find(name=>normalizePersonName(name)===candidate);
+  if(matched&&!people.some(x=>normalizePersonName(x)===candidate)){people.push(matched);added++;}
  }
- savePeople();status.textContent=`已加入 ${added} 位；略過重複 ${duplicates} 位。請再檢查可排班人員名單。`;
+ savePeople();
+ status.textContent=`已加入 ${added} 位經確認的員工；不在員工名單中的文字不會加入。`;
+ document.querySelector('#uncertainBox').hidden=true;
 };
 document.querySelector('#clearPeople').onclick=()=>{
  if(!confirm('確定清空目前瀏覽器保存的可排班人員名單？'))return;
  people=[];savePeople();status.textContent='可排班人員名單已清空。';
 };
 renderPeople();
-status.textContent='已載入 '+people.length+' 位可排班人員（含已確認的 20 位基本名單）。';
+status.textContent='已載入 '+people.length+' 位可排班人員。辨識到的確定姓名會自動加入。';
 </script>
 </html>
 """
@@ -446,6 +474,7 @@ def ocr():
             # 固定版型下逐格辨識：每格獨立 OCR，避免拼接後文字跨格混讀。
             # 先跑快速 PSM 7；只有空白或無法校正的格子才使用 PSM 8/10/13 補讀。
             cell_texts = []
+            uncertain_texts = []
             for cell in cell_images[:40]:
                 base_cell = ImageOps.autocontrast(cell.convert("L"))
                 enlarged = base_cell.resize(
@@ -486,6 +515,11 @@ def ocr():
 
                 if corrected:
                     cell_texts.append(corrected)
+                elif raw_cell:
+                    uncertain_texts.append(re.sub(r"\\s+", "", raw_cell))
+                else:
+                    # 此格已通過非空白像素檢查，但 OCR 沒讀出文字，列為待確認而非靜默略過。
+                    uncertain_texts.append("（有內容但無法辨識，請人工核對）")
             best = "\n".join(cell_texts)
         else:
             # 沒偵測到格線時，仍限制單次 OCR 的圖片尺寸與時間。
@@ -513,7 +547,15 @@ def ocr():
                     cleaned_lines.append(corrected)
 
         cleaned_lines = list(dict.fromkeys(cleaned_lines))
-        return jsonify(text="\n".join(cleaned_lines), cells_detected=len(cell_images))
+        uncertain_lines = list(dict.fromkeys(
+            line for line in (uncertain_texts if cell_images else [])
+            if line and line not in cleaned_lines
+        ))
+        return jsonify(
+            text="\\n".join(cleaned_lines),
+            uncertain="\\n".join(uncertain_lines),
+            cells_detected=len(cell_images)
+        )
 
     except RuntimeError as exc:
         message = str(exc)
