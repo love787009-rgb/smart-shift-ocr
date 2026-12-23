@@ -302,6 +302,9 @@ def correct_employee_name(line):
         "護士佳": "洪士佳",
         "林源括": "林源懋",
         "林濾擴": "林源懋",
+        "林下紀": "林凱翊",
+        "張時人": "張尉豪",
+        "林濾卸": "林源懋",
         "林凱弓": "林凱翊",
         "葉蔡踢": "葉慧娟",
         "萊蔡貼": "葉慧娟",
@@ -466,8 +469,15 @@ def ocr():
                 if bottom - top < 8:
                     continue
                 cell = gray.crop((left, top, right, bottom))
-                ink = sum(cell.histogram()[:205])
-                if ink >= max(12, int(cell.width * cell.height * 0.010)):
+                hist = cell.histogram()
+                dark_ink = sum(hist[:220])
+                very_dark_ink = sum(hist[:175])
+                # 用較寬鬆的雙門檻保留淡字/低對比格子；後續 OCR 白名單會排除非姓名。
+                min_area = cell.width * cell.height
+                if (
+                    dark_ink >= max(10, int(min_area * 0.006))
+                    or very_dark_ink >= max(6, int(min_area * 0.0025))
+                ):
                     cell_images.append(cell)
 
         if cell_images:
@@ -523,23 +533,25 @@ def ocr():
                         if alt and not raw_cell:
                             raw_cell = alt
 
-                # 第三輪：只在前面仍未確認時，改用單字/短行模式。
+                # 第三輪：對仍未確認的格子，改用不同版面模式。
                 if not corrected:
-                    try:
-                        alt = pytesseract.image_to_string(
-                            enlarged,
-                            lang="chi_tra",
-                            config="--oem 1 --psm 10",
-                            timeout=2
-                        ).strip()
-                    except RuntimeError:
-                        alt = ""
-                    candidate = correct_employee_name(alt) if alt else ""
-                    if candidate:
-                        raw_cell = alt
-                        corrected = candidate
-                    elif alt and not raw_cell:
-                        raw_cell = alt
+                    for mode in (6, 11, 10):
+                        try:
+                            alt = pytesseract.image_to_string(
+                                enlarged,
+                                lang="chi_tra",
+                                config=f"--oem 1 --psm {mode}",
+                                timeout=2
+                            ).strip()
+                        except RuntimeError:
+                            continue
+                        candidate = correct_employee_name(alt) if alt else ""
+                        if candidate:
+                            raw_cell = alt
+                            corrected = candidate
+                            break
+                        if alt and (not raw_cell or len(alt.strip()) > len(raw_cell.strip())):
+                            raw_cell = alt
 
                 if corrected:
                     cell_texts.append(corrected)
