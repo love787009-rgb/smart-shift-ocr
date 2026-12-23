@@ -2,9 +2,14 @@ import io
 import os
 import re
 import difflib
+import threading
 from flask import Flask, request, jsonify, render_template_string
 from PIL import Image, ImageOps, ImageEnhance, ImageFilter
 import pytesseract
+
+# 避免免費主機同時啟動多個 OCR 執行緒造成 CPU 爭用。
+os.environ.setdefault("OMP_THREAD_LIMIT", "1")
+OCR_LOCK = threading.Lock()
 
 app = Flask(__name__)
 app.config["MAX_CONTENT_LENGTH"] = 12 * 1024 * 1024
@@ -251,6 +256,15 @@ def correct_employee_name(line):
         "既國維": "阮國維",
         "了既國維": "阮國維",
         "了娃國維": "阮國維",
+        "林源手": "林源懋",
+        "林士啼": "林士嵃",
+        "張時豪": "張尉豪",
+        "劉發佑": "劉盈佑",
+        "炬蔡同": "葉慧娟",
+        "張庭盜爹新": "張庭悠",
+        "棕天賜": "蔡天賜",
+        "貢瑞克": "艾瑞克",
+        "怒國搶": "阮國維",
     }
     for alias, standard in known_aliases.items():
         if alias in chars:
@@ -301,36 +315,67 @@ def home():
 def ocr():
     if "image" not in request.files:
         return jsonify(error="沒有收到照片檔案"), 400
+
+    # 同一個 worker 同時只執行一個 OCR，避免免費主機 CPU 爭用。
+    if not OCR_LOCK.acquire(blocking=False):
+        return jsonify(error="目前辨識工作較忙，請等幾秒後再試一次。"), 503
+
     try:
-        image = Image.open(io.BytesIO(request.files["image"].read()))
+        upload = request.files["image"]
+        raw_bytes = upload.read()
+        if not raw_bytes:
+            return jsonify(error="照片檔案是空的，請重新上傳。"), 400
+
+        try:
+            image = Image.open(io.BytesIO(raw_bytes))
+            image.load()
+        except Exception:
+            return jsonify(error="無法讀取照片，請改用 JPG 或 PNG。"), 400
+
         try:
             box = tuple(float(request.form[k]) for k in ("x", "y", "w", "h"))
         except (KeyError, ValueError):
             return jsonify(error="請先在照片上框選一個直向欄位"), 400
+
         x, y, w, h = box
         if not (0 <= x < 1 and 0 <= y < 1 and 0 < w <= 1 and 0 < h <= 1 and x + w <= 1.001 and y + h <= 1.001):
             return jsonify(error="框選範圍不正確，請重新選取"), 400
 
-        img = prepare_crop(image, box)
+        # 先把來源圖片最大邊限制在 1800px，避免超高解析度手機照片造成巨大 OCR 圖片。
+        image = ImageOps.exif_transpose(image).convert("RGB")
+        max_edge = 1800
+        if max(image.size) > max_edge:
+            ratio = max_edge / max(image.size)
+            image = image.resize(
+                (max(1, int(image.width * ratio)), max(1, int(image.height * ratio))),
+                Image.Resampling.LANCZOS
+            )
 
-        # 將每個表格格子切出後縱向合併成一張圖，再只呼叫一次 OCR。
-        # 這比逐格啟動 Tesseract 快，也比整欄直接辨識更能避免跨格混讀。
+        img = prepare_crop(image, box)
         gray = ImageOps.autocontrast(img.convert("L"))
         width, height = gray.size
         px = gray.load()
 
-        # 偵測橫向格線：要求大部分欄寬都是深色，降低文字筆畫被當成格線的機率。
+        # 逐列掃描找橫線；先限制寬度，避免每列做大量像素運算。
+        if width > 700:
+            ratio = 700 / width
+            scan = gray.resize((700, max(1, int(height * ratio))), Image.Resampling.BILINEAR)
+        else:
+            scan = gray
+        sw, sh = scan.size
+        spx = scan.load()
+        probe_xs = range(0, sw, max(1, sw // 500))
         row_scores = []
-        probe_step = max(1, width // 900)
-        probe_xs = list(range(0, width, probe_step))
-        for yy in range(height):
-            dark = sum(1 for xx in probe_xs if px[xx, yy] < 115)
+        for yy in range(sh):
+            dark = sum(1 for xx in probe_xs if spx[xx, yy] < 115)
             row_scores.append(dark / max(1, len(probe_xs)))
 
-        line_rows = [yy for yy, score in enumerate(row_scores) if score >= 0.65]
+        # 將掃描座標換回原圖座標。
+        y_scale = height / max(1, sh)
+        line_rows = [int(yy * y_scale) for yy, score in enumerate(row_scores) if score >= 0.65]
         line_groups = []
         for yy in line_rows:
-            if not line_groups or yy > line_groups[-1][-1] + 2:
+            if not line_groups or yy > line_groups[-1][-1] + max(2, int(y_scale * 2)):
                 line_groups.append([yy])
             else:
                 line_groups[-1].append(yy)
@@ -338,35 +383,29 @@ def ocr():
 
         cell_images = []
         if len(boundaries) >= 2:
-            # 每格獨立辨識，避免整欄文字互相串接；保留較寬的內側範圍。
             left = int(width * 0.045)
             right = int(width * 0.955)
             for y1, y2 in zip(boundaries, boundaries[1:]):
                 top, bottom = y1 + 2, y2 - 2
-                if bottom - top < 10:
+                if bottom - top < 8:
                     continue
                 cell = gray.crop((left, top, right, bottom))
-                hist = cell.histogram()
-                ink = sum(hist[:205])
-                if ink < max(12, int(cell.width * cell.height * 0.010)):
-                    continue
-                cell_images.append(cell)
+                ink = sum(cell.histogram()[:205])
+                if ink >= max(12, int(cell.width * cell.height * 0.010)):
+                    cell_images.append(cell)
 
         if cell_images:
-            # 將每個儲存格分開裁切、放大，再以白色間距垂直拼接。
-            # 這樣仍保留逐格邊界，但只啟動一次 OCR，降低逐格辨識耗時。
+            # 單次 OCR：逐格放大 3 倍後垂直拼接，控制總像素量。
             enlarged_cells = []
-            for cell in cell_images:
+            for cell in cell_images[:40]:
                 cell = ImageOps.autocontrast(cell.convert("L"))
-                scale = 3
                 cell = cell.resize(
-                    (max(1, cell.width * scale), max(1, cell.height * scale)),
+                    (max(1, cell.width * 3), max(1, cell.height * 3)),
                     Image.Resampling.LANCZOS
                 )
-                cell = ImageEnhance.Contrast(cell).enhance(1.5)
-                enlarged_cells.append(cell)
+                enlarged_cells.append(ImageEnhance.Contrast(cell).enhance(1.35))
 
-            montage_width = max(cell.width for cell in enlarged_cells) + 24
+            montage_width = max(cell.width for cell in enlarged_cells) + 12
             montage_height = sum(cell.height for cell in enlarged_cells) + 8 * (len(enlarged_cells) + 1)
             montage = Image.new("L", (montage_width, montage_height), 255)
             current_y = 8
@@ -374,61 +413,57 @@ def ocr():
                 montage.paste(cell, (6, current_y))
                 current_y += cell.height + 8
 
-            # 一張圖辨識多行；每個姓名仍由白色間距隔開。
-            # 兩種版面模式各辨識一次；合併結果可補回單一模式漏掉的姓名。
-            text_block = pytesseract.image_to_string(
-                montage,
-                lang="chi_tra",
-                config="--oem 1 --psm 6",
-                timeout=15
-            ).strip()
-            text_sparse = pytesseract.image_to_string(
+            # 保守限制 OCR 輸入尺寸，防止極高照片拖垮 Tesseract。
+            max_pixels = 1_800_000
+            if montage.width * montage.height > max_pixels:
+                ratio = (max_pixels / (montage.width * montage.height)) ** 0.5
+                montage = montage.resize(
+                    (max(1, int(montage.width * ratio)), max(1, int(montage.height * ratio))),
+                    Image.Resampling.LANCZOS
+                )
+            best = pytesseract.image_to_string(
                 montage,
                 lang="chi_tra",
                 config="--oem 1 --psm 11",
-                timeout=15
+                timeout=18
             ).strip()
-            best = text_block + "\\n" + text_sparse
-
-            # 對原始表格中容易被整欄模式漏掉的第 1、11、19 格，再做單格 OCR。
-            # 這三格的文字尺寸與其他格相同，但整欄排版模式容易漏掉或誤讀。
-            for cell_index in (0, 10, 18):
-                if cell_index >= len(enlarged_cells):
-                    continue
-                try:
-                    cell_text = pytesseract.image_to_string(
-                        enlarged_cells[cell_index],
-                        lang="chi_tra",
-                        config="--oem 1 --psm 7",
-                        timeout=5
-                    ).strip()
-                    if cell_text:
-                        best += "\\n" + cell_text
-                except Exception:
-                    pass
         else:
+            # 沒偵測到格線時，仍限制單次 OCR 的圖片尺寸與時間。
+            fallback = gray
+            if fallback.width * fallback.height > 1_800_000:
+                ratio = (1_800_000 / (fallback.width * fallback.height)) ** 0.5
+                fallback = fallback.resize(
+                    (max(1, int(fallback.width * ratio)), max(1, int(fallback.height * ratio))),
+                    Image.Resampling.LANCZOS
+                )
             best = pytesseract.image_to_string(
-                gray,
+                fallback,
                 lang="chi_tra",
                 config="--oem 1 --psm 6",
-                timeout=35
+                timeout=18
             ).strip()
 
-        # 清理表格邊框被 OCR 誤認成的直線與行尾標點。
         cleaned_lines = []
         for raw_line in best.splitlines():
             line = raw_line.replace("|", "").replace("｜", "").strip()
-            line = re.sub(r"^[\\s·•,，。;；:：]+|[\\s·•,，。;；:：]+$", "", line)
+            line = re.sub(r"^[\s·•,，。;；:：]+|[\s·•,，。;；:：]+$", "", line)
             if line:
                 corrected = correct_employee_name(line)
                 if corrected:
                     cleaned_lines.append(corrected)
-        # 同一欄若有重複辨識結果，只保留第一次出現的姓名。
+
         cleaned_lines = list(dict.fromkeys(cleaned_lines))
-        best = "\n".join(cleaned_lines)
-        return jsonify(text=best)
+        return jsonify(text="\n".join(cleaned_lines), cells_detected=len(cell_images))
+
+    except RuntimeError as exc:
+        message = str(exc)
+        if "timeout" in message.lower():
+            return jsonify(error="這張照片處理時間較長，請重新框選姓名欄，或改用較清晰、較小的照片再試。"), 503
+        return jsonify(error=f"照片處理失敗：{message[:180]}"), 500
     except Exception as exc:
-        return jsonify(error=f"照片處理失敗：{str(exc)[:240]}"), 500
+        return jsonify(error=f"照片處理失敗：{str(exc)[:180]}"), 500
+    finally:
+        OCR_LOCK.release()
 
 @app.get("/health")
 def health():
