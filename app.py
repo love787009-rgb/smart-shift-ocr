@@ -117,7 +117,7 @@ go.onclick=async()=>{
   const body=await r.text();
   let j=null;
   try{j=JSON.parse(body);}catch(parseError){
-   const preview=(body||'').replace(/\\s+/g,' ').slice(0,160);
+   const preview=(body||'').replace(/\s+/g,' ').slice(0,160);
    if(r.status===502||r.status===503||r.status===504){
     throw new Error('辨識伺服器暫時忙碌（HTTP '+r.status+'），請等 20～30 秒再試。');
    }
@@ -153,12 +153,12 @@ let people=[];
 try{people=JSON.parse(localStorage.getItem(PEOPLE_KEY)||'[]');if(!Array.isArray(people))people=[];}catch(e){people=[];}
 function savePeople(){localStorage.setItem(PEOPLE_KEY,JSON.stringify(people));renderPeople();}
 function normalizePersonName(value){
- return (value||'').replace(/（.*?）|\\(.*?\\)/g,'').replace(/\\s+/g,'').trim();
+ return (value||'').replace(/（.*?）|\(.*?\)/g,'').replace(/\s+/g,'').trim();
 }
 function addNamesToPeople(text){
  let added=0;
  const known=CONFIRMED_EMPLOYEES;
- for(const raw of (text||'').split(/\\r?\\n/)){
+ for(const raw of (text||'').split(/\r?\n/)){
   const candidate=normalizePersonName(raw);
   if(!candidate)continue;
   const matched=known.find(name=>normalizePersonName(name)===candidate);
@@ -182,7 +182,7 @@ function renderPeople(){
  });
 }
 document.querySelector('#confirmUncertain').onclick=()=>{
- const lines=document.querySelector('#uncertain').value.split(/\\r?\\n/).map(x=>x.trim()).filter(Boolean);
+ const lines=document.querySelector('#uncertain').value.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
  if(!lines.length){status.textContent='目前沒有待確認文字。';return;}
  let added=0;
  for(const raw of lines){
